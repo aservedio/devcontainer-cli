@@ -19,6 +19,7 @@ import { dockerComposeCLIConfig } from './dockerCompose';
 import { Mount } from '../spec-configuration/containerFeaturesConfiguration';
 import { getPackageConfig, PackageConfiguration } from '../spec-utils/product';
 import { dockerBuildKitVersion, dockerEngineVersion, lookupCLIVariant } from '../spec-shutdown/dockerUtils';
+import { BuildTool, buildctlVersion, defaultBuildctlPath } from './buildctl';
 import { Event } from '../spec-utils/event';
 
 
@@ -53,6 +54,8 @@ export interface ProvisionOptions {
 	remoteEnv: Record<string, string>;
 	additionalCacheFroms: string[];
 	useBuildKit: 'auto' | 'never';
+	buildTool?: BuildTool;
+	buildctlPath?: string;
 	omitLoggerHeader?: boolean | undefined;
 	buildxPlatform: string | undefined;
 	buildxPush: boolean;
@@ -212,7 +215,9 @@ export async function createDockerParams(options: ProvisionOptions, disposables:
 		}
 	})();
 
-	const buildKitVersion = options.useBuildKit === 'never' ? undefined : (await dockerBuildKitVersion({
+	const buildTool = options.buildTool || 'docker';
+	const buildctlPath = options.buildctlPath || defaultBuildctlPath;
+	const buildKitVersion = buildTool === 'buildctl' ? await buildctlVersion({ cliHost, buildctlPath, env: cliHost.env, output }) : options.useBuildKit === 'never' ? undefined : (await dockerBuildKitVersion({
 		cliHost,
 		dockerCLI: dockerPath,
 		dockerArgs: options.dockerArgs,
@@ -260,6 +265,8 @@ export async function createDockerParams(options: ProvisionOptions, disposables:
 		updateRemoteUserUIDDefault,
 		additionalCacheFroms: options.additionalCacheFroms,
 		buildKitVersion,
+		buildTool,
+		buildctlPath,
 		dockerEngineVersion: dockerEngineVer,
 		isTTY: process.stdout.isTTY || options.logFormat === 'json',
 		noLockfile,

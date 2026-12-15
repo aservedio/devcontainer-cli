@@ -13,6 +13,7 @@ import { FeaturesConfig, getContainerFeaturesBaseDockerFile, getFeatureInstallWr
 import { readLocalFile } from '../spec-utils/pfs';
 import { includeAllConfiguredFeatures } from '../spec-utils/product';
 import { createFeaturesTempFolder, DockerResolverParameters, getCacheFolder, getFolderImageName, getEmptyContextFolder, SubstitutedConfig, isBuildxCacheToInline } from './utils';
+import { runImageBuild } from './buildctl';
 import { isEarlierVersion, parseVersion, runCommandNoPty } from '../spec-common/commonUtils';
 import { getDevcontainerMetadata, getDevcontainerMetadataLabel, getImageBuildInfoFromImage, ImageBuildInfo, ImageMetadataEntry, imageMetadataLabel, MergedDevContainerConfig } from './imageMetadata';
 import { supportsBuildContexts } from './dockerfileUtils';
@@ -38,6 +39,9 @@ export async function extendImage(params: DockerResolverParameters, config: Subs
 	if (!extendImageDetails?.featureBuildInfo) {
 		// no feature extensions - return
 		if (additionalImageNames.length) {
+			if (params.buildTool === 'buildctl') {
+				throw new ContainerError({ description: 'Tagging an image without building it is not supported with --build-tool buildctl.' });
+			}
 			if (params.isTTY) {
 				await Promise.all(additionalImageNames.map(name => dockerPtyCLI(params, { command: 'tag', source: imageName, target: name })));
 			} else {
@@ -119,13 +123,7 @@ export async function extendImage(params: DockerResolverParameters, config: Subs
 		? commandWhen({ buildKit: params.buildKitVersion }, { command: 'buildx build', options: [...buildxOptions, ...options], context: emptyTempDir })
 		: { command: 'build', options, context: emptyTempDir };
 
-	if (params.isTTY) {
-		const infoParams = { ...toPtyExecParameters(params), output: makeLog(output, LogLevel.Info) };
-		await dockerPtyCLI(infoParams, invocation);
-	} else {
-		const infoParams = { ...toExecParameters(params), output: makeLog(output, LogLevel.Info), print: 'continuous' as 'continuous' };
-		await dockerCLI(infoParams, invocation);
-	}
+	await runImageBuild(params, invocation, output);
 	return {
 		updatedImageName: additionalImageNames.length > 0 ? additionalImageNames : [updatedImageName],
 		imageMetadata: getDevcontainerMetadata(imageBuildInfo.metadata, config, featuresConfig),
@@ -243,7 +241,10 @@ async function getFeaturesBuildOptions(params: DockerResolverParameters, devCont
     // Access Docker engine version
     const dockerEngineVersionParsed = params.dockerEngineVersion?.versionMatch ? parseVersion(params.dockerEngineVersion.versionMatch) : undefined;
     const minDockerEngineVersion = [23, 0, 0];
-    const skipDefaultSyntax = dockerEngineVersionParsed ? !isEarlierVersion(dockerEngineVersionParsed, minDockerEngineVersion) : false;
+    // buildctl uses BuildKit's built-in Dockerfile frontend, which supports build contexts since BuildKit 0.10.
+    const skipDefaultSyntax = params.buildTool === 'buildctl'
+        ? !!buildKitVersionParsed && !isEarlierVersion(buildKitVersionParsed, [0, 10, 0])
+        : dockerEngineVersionParsed ? !isEarlierVersion(dockerEngineVersionParsed, minDockerEngineVersion) : false;
 	const omitPropertyOverride = params.common.skipPersistingCustomizationsFromFeatures ? ['customizations'] : [];
 	const imageMetadata = getDevcontainerMetadata(imageBuildInfo.metadata, devContainerConfig, featuresConfig, omitPropertyOverride, getOmitDevcontainerPropertyOverride(params.common));
 	const { containerUser, remoteUser } = findContainerUsers(imageMetadata, composeServiceUser, imageBuildInfo.user);

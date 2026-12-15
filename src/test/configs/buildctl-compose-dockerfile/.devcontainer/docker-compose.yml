@@ -1,0 +1,30 @@
+services:
+  app:
+    image: ${BUILDCTL_TEST_IMAGE:-buildctl-test/compose-app}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: desired-image
+      args:
+        MARKER: from-compose-args
+      labels:
+        test_compose_label: success
+      extra_hosts:
+        - "buildctl-test-host:10.1.2.3"
+      secrets:
+        - source: test_secret
+          target: test_secret_id
+    volumes:
+      - ..:/workspace:cached
+    command: sleep infinity
+    network_mode: service:db
+
+  db:
+    image: postgres:latest
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+
+secrets:
+  test_secret:
+    file: ./test-secret.txt

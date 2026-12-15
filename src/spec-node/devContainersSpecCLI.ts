@@ -10,6 +10,7 @@ import textTable from 'text-table';
 import * as jsonc from 'jsonc-parser';
 
 import { createDockerParams, createLog, launch, ProvisionOptions } from './devContainers';
+import { BuildTool, buildToolChoices, defaultBuildctlPath } from './buildctl';
 import { SubstitutedConfig, createContainerProperties, envListToObj, inspectDockerImage, isDockerFileConfig, SubstituteConfig, addSubstitution, findContainerAndIdLabels, getCacheFolder, runAsyncHandler, dockerArgOption } from './utils';
 import { URI } from 'vscode-uri';
 import { ContainerError } from '../spec-common/errors';
@@ -585,6 +586,8 @@ function buildOptions(y: Argv) {
 		'cache-from': { type: 'string', description: 'Additional image to use as potential layer cache' },
 		'cache-to': { type: 'string', description: 'A destination of buildx cache' },
 		'buildkit': { choices: ['auto' as 'auto', 'never' as 'never'], default: 'auto' as 'auto', description: 'Control whether BuildKit should be used' },
+		'build-tool': { choices: buildToolChoices, default: 'docker' as BuildTool, description: 'Tool to build the image with: the Docker CLI or BuildKit\'s buildctl (connects to BUILDKIT_HOST, requires --push or --output).' },
+		'buildctl-path': { type: 'string', description: `buildctl CLI path with --build-tool buildctl, e.g. buildctl-daemonless.sh. Defaults to ${defaultBuildctlPath}.` },
 		'platform': { type: 'string', description: 'Set target platforms.' },
 		'push': { type: 'boolean', default: false, description: 'Push to a container registry.' },
 		'label': { type: 'string', description: 'Provide key and value configuration that adds metadata to an image' },
@@ -641,6 +644,8 @@ async function doBuild({
 	'image-name': argImageName,
 	'cache-from': addCacheFrom,
 	'buildkit': buildkit,
+	'build-tool': buildTool,
+	'buildctl-path': buildctlPath,
 	'platform': buildxPlatform,
 	'push': buildxPush,
 	'label': buildxLabel,
@@ -698,6 +703,8 @@ async function doBuild({
 			remoteEnv: {},
 			additionalCacheFroms: addCacheFroms,
 			useBuildKit: buildkit,
+			buildTool,
+			buildctlPath,
 			buildxPlatform,
 			buildxPush,
 			additionalLabels: [],
@@ -733,6 +740,10 @@ async function doBuild({
 			throw new ContainerError({ description: '--push true cannot be used with --output.' });
 		}
 
+		if (buildTool === 'buildctl' && !buildxOutput && !buildxPush) {
+			throw new ContainerError({ description: '--build-tool buildctl requires --push or --output.' });
+		}
+
 		const buildParams: DockerCLIParameters = { cliHost, dockerCLI: params.dockerCLI, dockerArgs: params.dockerArgs, dockerComposeCLI, env, output, buildPlatformInfo: params.buildPlatformInfo, targetPlatformInfo: params.targetPlatformInfo, ociAuthDiagnostics: params.common.ociAuthDiagnostics };
 		await ensureNoDisallowedFeatures(buildParams, config, additionalFeatures, undefined);
 
@@ -754,16 +765,19 @@ async function doBuild({
 			}
 		} else if ('dockerComposeFile' in config) {
 
-			if (buildxPlatform || buildxPush) {
-				throw new ContainerError({ description: '--platform or --push not supported.' });
-			}
+			// buildctl builds the service's image itself, `docker compose build` doesn't support these.
+			if (buildTool !== 'buildctl') {
+				if (buildxPlatform || buildxPush) {
+					throw new ContainerError({ description: '--platform or --push not supported.' });
+				}
 
-			if (buildxOutput) {
-				throw new ContainerError({ description: '--output not supported.' });
-			}
+				if (buildxOutput) {
+					throw new ContainerError({ description: '--output not supported.' });
+				}
 
-			if (buildxCacheTo) {
-				throw new ContainerError({ description: '--cache-to not supported.' });
+				if (buildxCacheTo) {
+					throw new ContainerError({ description: '--cache-to not supported.' });
+				}
 			}
 
 			const cwdEnvFile = cliHost.path.join(cliHost.cwd, '.env');
@@ -785,12 +799,15 @@ async function doBuild({
 
 			const versionPrefix = await readVersionPrefix(cliHost, composeFiles);
 			const infoParams = { ...params, common: { ...params.common, output: makeLog(buildParams.output, LogLevel.Info) } };
-			const { overrideImageName } = await buildAndExtendDockerCompose(configWithRaw as SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName, infoParams, composeFiles, envFile, composeGlobalArgs, [config.service], params.buildNoCache || false, params.common.persistedFolder, 'docker-compose.devcontainer.build', versionPrefix, additionalFeatures, false, addCacheFroms);
+			const { overrideImageName, imageNames: buildctlImageNames } = await buildAndExtendDockerCompose(configWithRaw as SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName, infoParams, composeFiles, envFile, composeGlobalArgs, [config.service], params.buildNoCache || false, params.common.persistedFolder, 'docker-compose.devcontainer.build', versionPrefix, additionalFeatures, false, addCacheFroms, false, imageNames);
 
 			const service = composeConfig.services[config.service];
 			const originalImageName = overrideImageName || service.image || getDefaultImageName(await buildParams.dockerComposeCLI(), projectName, config.service);
 
-			if (imageNames) {
+			if (buildctlImageNames) {
+				// buildctl pushed or exported the image with these names, there is no local image to tag.
+				imageNameResult = buildctlImageNames;
+			} else if (imageNames) {
 				// Future improvement: Compose 2.6.0 (released 2022-05-30) added `tags` to the compose file.
 				if (params.isTTY) {
 					await Promise.all(imageNames.map(imageName => dockerPtyCLI(params, { command: 'tag', source: originalImageName, target: imageName })));

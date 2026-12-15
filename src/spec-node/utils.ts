@@ -32,6 +32,7 @@ import { getImageIndexEntryForPlatform, getManifest, getRef } from '../spec-conf
 import { createOCIAuthDiagnostics, OCIAuthDiagnostics } from '../spec-common/ociAuth';
 import { requestEnsureAuthenticated } from '../spec-configuration/httpOCIRegistry';
 import { configFileLabel, findDevContainer, hostFolderLabel } from './singleContainer';
+import type { BuildTool } from './buildctl';
 export { getConfigFilePath, getDockerfilePath, isDockerFileConfig } from '../spec-configuration/configuration';
 export { uriToFsPath, parentURI } from '../spec-configuration/configurationCommonUtils';
 
@@ -137,6 +138,10 @@ export interface DockerResolverParameters {
 	updateRemoteUserUIDDefault: UpdateRemoteUserUIDDefault;
 	additionalCacheFroms: string[];
 	buildKitVersion: { versionString: string; versionMatch?: string } | undefined;
+	/** The tool that builds images, `docker` when not set. */
+	buildTool?: BuildTool;
+	/** The `buildctl` command with `buildTool` `buildctl`, e.g. `buildctl-daemonless.sh`. */
+	buildctlPath?: string;
 	dockerEngineVersion: { versionString: string; versionMatch?: string } | undefined;
 	isTTY: boolean;
 	noLockfile?: boolean;

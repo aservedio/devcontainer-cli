@@ -1,0 +1,10 @@
+{
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace",
+	"features": {
+		"ghcr.io/devcontainers/feature-starter/hello:1": {
+			"greeting": "howdy"
+		}
+	}
+}
