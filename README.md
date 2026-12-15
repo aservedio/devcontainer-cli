@@ -156,7 +156,9 @@ devcontainer build --workspace-folder . --build-tool buildctl --push --image-nam
 devcontainer build --workspace-folder . --build-tool buildctl --buildctl-path buildctl-daemonless.sh --push --image-name registry.example.com/my-image:latest
 ```
 
-Registry credentials are read from the Docker configuration (`~/.docker/config.json`), as with `docker buildx`. Docker Compose configurations are not supported, and `build.options` in devcontainer.json are limited to the `docker buildx build` options with a `buildctl` equivalent (e.g. `--build-arg`, `--label`, `--add-host`, `--network`, `--secret`, `--ssh`, `--build-context`).
+Registry credentials are read from the Docker configuration (`~/.docker/config.json`), as with `docker buildx`. `build.options` in devcontainer.json are limited to the `docker buildx build` options with a `buildctl` equivalent (e.g. `--build-arg`, `--label`, `--add-host`, `--network`, `--shm-size`, `--secret`, `--ssh`, `--build-context`).
+
+For Docker Compose configurations, buildctl builds the image of the dev container's service instead of `docker compose build`. The Docker Compose CLI is still needed to read the configuration (`docker compose config`), but not a Docker daemon. The service's `build` settings are passed to buildctl (`context`, `dockerfile`, `target`, `args`, `labels`, `cache_from`, `cache_to`, `additional_contexts`, `platforms`, `secrets`, `ssh`, `extra_hosts`, `network`, `shm_size`, `pull`, `no_cache`, `tags`), other settings are an error. The image is pushed as `--image-name`, otherwise as the service's `image` and `build.tags`. A service with only an `image` needs `--image-name`. Other services are not built.
 
 ## Docker CLI types
 

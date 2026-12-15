@@ -20,6 +20,7 @@ import path from 'path';
 import { getDevcontainerMetadata, getImageBuildInfoFromDockerfile, getImageBuildInfoFromImage, getImageMetadataFromContainer, ImageBuildInfo, lifecycleCommandOriginMapFromMetadata, mergeConfiguration, MergedDevContainerConfig } from './imageMetadata';
 import { ensureDockerfileHasFinalStageName } from './dockerfileUtils';
 import { randomUUID } from 'crypto';
+import { runBuildctl, toComposeServiceBuildctlArgs } from './buildctl';
 
 const projectLabel = 'com.docker.compose.project';
 const serviceLabel = 'com.docker.compose.service';
@@ -156,7 +157,7 @@ export function getBuildInfoForService(composeService: any, cliHostPath: typeof 
 	};
 }
 
-export async function buildAndExtendDockerCompose(configWithRaw: SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName: string, params: DockerResolverParameters, localComposeFiles: string[], envFile: string | undefined, composeGlobalArgs: string[], runServices: string[], noCache: boolean, overrideFilePath: string, overrideFilePrefix: string, versionPrefix: string, additionalFeatures: Record<string, string | boolean | Record<string, string | boolean>>, canAddLabelsToContainer: boolean, additionalCacheFroms?: string[], noBuild?: boolean) {
+export async function buildAndExtendDockerCompose(configWithRaw: SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName: string, params: DockerResolverParameters, localComposeFiles: string[], envFile: string | undefined, composeGlobalArgs: string[], runServices: string[], noCache: boolean, overrideFilePath: string, overrideFilePrefix: string, versionPrefix: string, additionalFeatures: Record<string, string | boolean | Record<string, string | boolean>>, canAddLabelsToContainer: boolean, additionalCacheFroms?: string[], noBuild?: boolean, buildctlImageNames?: string[]) {
 
 	const { common, dockerCLI, dockerComposeCLI: dockerComposeCLIFunc } = params;
 	const { cliHost, env, output } = common;
@@ -195,20 +196,15 @@ export async function buildAndExtendDockerCompose(configWithRaw: SubstitutedConf
 
 	// determine whether we need to extend with features
 	const version = parseVersion((await params.dockerComposeCLI()).version);
-	const supportsAdditionalBuildContexts = params.cliVariant === CLIVariant.Docker && version && !isEarlierVersion(version, [2, 17, 0]);
+	const useBuildctl = params.buildTool === 'buildctl';
+	// buildctl supports build contexts itself, independent of Docker Compose.
+	const supportsAdditionalBuildContexts = useBuildctl || params.cliVariant === CLIVariant.Docker && version && !isEarlierVersion(version, [2, 17, 0]);
 	const optionalBuildKitParams = supportsAdditionalBuildContexts ? params : { ...params, buildKitVersion: undefined };
 	const extendImageBuildInfo = await getExtendImageBuildInfo(optionalBuildKitParams, configWithRaw, baseName, imageBuildInfo, composeService.user, additionalFeatures, canAddLabelsToContainer);
 
-	let overrideImageName: string | undefined;
-	let buildOverrideContent = '';
+	// Create overridden Dockerfile
+	let finalDockerfilePath: string | undefined;
 	if (extendImageBuildInfo?.featureBuildInfo) {
-		// Avoid retagging a previously pulled image.
-		if (!serviceInfo.build) {
-			overrideImageName = getFolderImageName(common);
-			buildOverrideContent += `    image: ${overrideImageName}\n`;
-		}
-		// Create overridden Dockerfile and generate docker-compose build override content
-		buildOverrideContent += '    build:\n';
 		if (!dockerfile) {
 			dockerfile = `FROM ${composeService.image} AS ${baseName}\n`;
 		}
@@ -219,8 +215,59 @@ export async function buildAndExtendDockerCompose(configWithRaw: SubstitutedConf
 			dockerfile = dockerfile.slice(syntaxMatch[0].length);
 		}
 		let finalDockerfileContent = `${featureBuildInfo.dockerfilePrefixContent}${dockerfile}\n${featureBuildInfo.dockerfileContent}`;
-		const finalDockerfilePath = cliHost.path.join(featureBuildInfo?.dstFolder, 'Dockerfile-with-features');
+		finalDockerfilePath = cliHost.path.join(featureBuildInfo?.dstFolder, 'Dockerfile-with-features');
 		await cliHost.writeFile(finalDockerfilePath, Buffer.from(finalDockerfileContent));
+	}
+
+	if (useBuildctl && !noBuild) {
+		const featureBuildInfo = extendImageBuildInfo?.featureBuildInfo;
+		const emptyContext = getEmptyContextFolder(common);
+		await cliHost.mkdirp(emptyContext);
+		const { args: buildctlArgs, imageNames } = toComposeServiceBuildctlArgs({
+			service: config.service,
+			image: composeService.image,
+			build: typeof composeService.build === 'string' ? { context: composeService.build } : composeService.build,
+			secrets: composeConfig.secrets,
+			features: featureBuildInfo && finalDockerfilePath ? { dockerfilePath: finalDockerfilePath, target: featureBuildInfo.overrideTarget, buildArgs: featureBuildInfo.buildArgs, buildKitContexts: featureBuildInfo.buildKitContexts } : undefined,
+			emptyContext,
+			imageNames: buildctlImageNames || [],
+			platform: params.buildxPlatform,
+			push: params.buildxPush,
+			output: params.buildxOutput,
+			cacheTo: params.buildxCacheTo,
+			cacheFrom: additionalCacheFroms || [],
+			labels: params.additionalLabels,
+			noCache,
+			isTTY: params.isTTY,
+		});
+		try {
+			await runBuildctl(params, buildctlArgs, output);
+		} catch (err) {
+			if (isBuildKitImagePolicyError(err)) {
+				throw new ContainerError({ description: 'Could not resolve image due to policy.', originalError: err, data: { fileWithError: localComposeFiles[0] } });
+			}
+			throw err instanceof ContainerError ? err : new ContainerError({ description: 'An error occurred building the Docker Compose image.', originalError: err, data: { fileWithError: localComposeFiles[0] } });
+		}
+		return {
+			imageMetadata: getDevcontainerMetadata(imageBuildInfo.metadata, configWithRaw, extendImageBuildInfo?.featuresConfig),
+			additionalComposeOverrideFiles: [] as string[],
+			overrideImageName: undefined,
+			labels: extendImageBuildInfo?.labels,
+			imageNames,
+		};
+	}
+
+	let overrideImageName: string | undefined;
+	let buildOverrideContent = '';
+	if (extendImageBuildInfo?.featureBuildInfo) {
+		// Avoid retagging a previously pulled image.
+		if (!serviceInfo.build) {
+			overrideImageName = getFolderImageName(common);
+			buildOverrideContent += `    image: ${overrideImageName}\n`;
+		}
+		// Generate docker-compose build override content
+		buildOverrideContent += '    build:\n';
+		const { featureBuildInfo } = extendImageBuildInfo;
 		buildOverrideContent += `      dockerfile: ${finalDockerfilePath}\n`;
 		if (serviceInfo.build?.target) {
 			// Replace target. (Only when set because it is only supported with Docker Compose file version 3.4 and later.)
@@ -308,6 +355,7 @@ ${cacheFromOverrideContent}
 		additionalComposeOverrideFiles,
 		overrideImageName,
 		labels: extendImageBuildInfo?.labels,
+		imageNames: undefined as string[] | undefined,
 	};
 }
 

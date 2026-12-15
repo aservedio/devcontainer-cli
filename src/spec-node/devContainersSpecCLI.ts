@@ -740,13 +740,8 @@ async function doBuild({
 			throw new ContainerError({ description: '--push true cannot be used with --output.' });
 		}
 
-		if (buildTool === 'buildctl') {
-			if (!buildxOutput && !buildxPush) {
-				throw new ContainerError({ description: '--build-tool buildctl requires --push or --output.' });
-			}
-			if ('dockerComposeFile' in config) {
-				throw new ContainerError({ description: '--build-tool buildctl is not supported with Docker Compose configurations.' });
-			}
+		if (buildTool === 'buildctl' && !buildxOutput && !buildxPush) {
+			throw new ContainerError({ description: '--build-tool buildctl requires --push or --output.' });
 		}
 
 		const buildParams: DockerCLIParameters = { cliHost, dockerCLI: params.dockerCLI, dockerArgs: params.dockerArgs, dockerComposeCLI, env, output, buildPlatformInfo: params.buildPlatformInfo, targetPlatformInfo: params.targetPlatformInfo, ociAuthDiagnostics: params.common.ociAuthDiagnostics };
@@ -770,16 +765,19 @@ async function doBuild({
 			}
 		} else if ('dockerComposeFile' in config) {
 
-			if (buildxPlatform || buildxPush) {
-				throw new ContainerError({ description: '--platform or --push not supported.' });
-			}
+			// buildctl builds the service's image itself, `docker compose build` doesn't support these.
+			if (buildTool !== 'buildctl') {
+				if (buildxPlatform || buildxPush) {
+					throw new ContainerError({ description: '--platform or --push not supported.' });
+				}
 
-			if (buildxOutput) {
-				throw new ContainerError({ description: '--output not supported.' });
-			}
+				if (buildxOutput) {
+					throw new ContainerError({ description: '--output not supported.' });
+				}
 
-			if (buildxCacheTo) {
-				throw new ContainerError({ description: '--cache-to not supported.' });
+				if (buildxCacheTo) {
+					throw new ContainerError({ description: '--cache-to not supported.' });
+				}
 			}
 
 			const cwdEnvFile = cliHost.path.join(cliHost.cwd, '.env');
@@ -801,12 +799,15 @@ async function doBuild({
 
 			const versionPrefix = await readVersionPrefix(cliHost, composeFiles);
 			const infoParams = { ...params, common: { ...params.common, output: makeLog(buildParams.output, LogLevel.Info) } };
-			const { overrideImageName } = await buildAndExtendDockerCompose(configWithRaw as SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName, infoParams, composeFiles, envFile, composeGlobalArgs, [config.service], params.buildNoCache || false, params.common.persistedFolder, 'docker-compose.devcontainer.build', versionPrefix, additionalFeatures, false, addCacheFroms);
+			const { overrideImageName, imageNames: buildctlImageNames } = await buildAndExtendDockerCompose(configWithRaw as SubstitutedConfig<DevContainerFromDockerComposeConfig>, projectName, infoParams, composeFiles, envFile, composeGlobalArgs, [config.service], params.buildNoCache || false, params.common.persistedFolder, 'docker-compose.devcontainer.build', versionPrefix, additionalFeatures, false, addCacheFroms, false, imageNames);
 
 			const service = composeConfig.services[config.service];
 			const originalImageName = overrideImageName || service.image || getDefaultImageName(await buildParams.dockerComposeCLI(), projectName, config.service);
 
-			if (imageNames) {
+			if (buildctlImageNames) {
+				// buildctl pushed or exported the image with these names, there is no local image to tag.
+				imageNameResult = buildctlImageNames;
+			} else if (imageNames) {
 				// Future improvement: Compose 2.6.0 (released 2022-05-30) added `tags` to the compose file.
 				if (params.isTTY) {
 					await Promise.all(imageNames.map(imageName => dockerPtyCLI(params, { command: 'tag', source: originalImageName, target: imageName })));

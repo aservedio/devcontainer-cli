@@ -12,7 +12,7 @@ const pkg = require('../../package.json');
 
 // `devcontainer build --build-tool buildctl` against BuildKit (moby/buildkit) and a local registry, in three setups:
 // a BuildKit daemon, a rootless BuildKit daemon and daemonless rootless BuildKit (`buildctl-daemonless.sh`) in a
-// container without Docker, as in CI jobs that run in a BuildKit image.
+// container without a Docker daemon, as in CI jobs that run in a BuildKit image.
 
 const prefix = 'devcontainers-cli-buildctl-test';
 const registryPort = 5055;
@@ -145,6 +145,33 @@ describe('Dev Containers CLI with buildctl', function () {
 				assert.ok(platforms.includes('linux/arm64'), platforms.join(', '));
 			});
 
+			it('should build and push a Docker Compose service with a Dockerfile, Features, secret and extra host', async () => {
+				const repository = `${daemon.name}/compose-dockerfile`;
+				// The service's `image` names the pushed image, the Dockerfile fails without the build arg, secret and extra host.
+				const res = await shellExec(`node ${cliScript} build --build-tool buildctl --workspace-folder ${configs}/buildctl-compose-dockerfile --push --label cli_label=success`, { env: { ...env(), BUILDCTL_TEST_IMAGE: `${registry}/${repository}:1` } });
+				const response = JSON.parse(res.stdout);
+				assert.equal(response.outcome, 'success');
+				assert.deepEqual(response.imageName, [`${registry}/${repository}:1`]);
+				const { config } = await getImageConfig(repository, '1');
+				assert.equal(config.Labels?.test_compose_label, 'success');
+				assert.equal(config.Labels?.cli_label, 'success');
+				assert.match(config.Labels?.['devcontainer.metadata'] || '', /feature-starter\/hello/);
+			});
+
+			it('should build and push a Docker Compose image service with Features', async () => {
+				const repository = `${daemon.name}/compose-image`;
+				const res = await build(`--workspace-folder ${configs}/buildctl-compose-image --push --image-name ${registry}/${repository}:1`);
+				assert.equal(JSON.parse(res.stdout).outcome, 'success');
+				const { config } = await getImageConfig(repository, '1');
+				assert.match(config.Labels?.['devcontainer.metadata'] || '', /feature-starter\/hello/);
+			});
+
+			it('should require --image-name to push a Docker Compose image service', async () => {
+				const res = await shellExec(`node ${cliScript} build --build-tool buildctl --workspace-folder ${configs}/buildctl-compose-image --push`, { env: env() }, false, true);
+				assert.ok(res.error);
+				assert.match(JSON.parse(res.stdout).message, /--push requires --image-name/);
+			});
+
 			it('should fail without --push or --output', async () => {
 				const res = await shellExec(`node ${cliScript} build --build-tool buildctl --workspace-folder ${configs}/buildctl-image-with-features`, { env: env() }, false, true);
 				assert.ok(res.error);
@@ -153,11 +180,11 @@ describe('Dev Containers CLI with buildctl', function () {
 		});
 	});
 
-	describe('with daemonless rootless BuildKit in a container without Docker', () => {
+	describe('with daemonless rootless BuildKit in a container without a Docker daemon', () => {
 		const image = `${prefix}-node:rootless`;
 
 		before('Build BuildKit image with Node.js', async () => {
-			const dockerfile = `FROM ${buildkitImage}-rootless\nUSER root\nRUN apk add --no-cache nodejs\nUSER user\n`;
+			const dockerfile = `FROM ${buildkitImage}-rootless\nUSER root\nRUN apk add --no-cache nodejs docker-cli docker-cli-compose\nUSER user\n`;
 			await shellExec(`printf '${dockerfile.replace(/\n/g, '\\n')}' | docker build -t ${image} -`);
 		});
 
@@ -168,6 +195,16 @@ describe('Dev Containers CLI with buildctl', function () {
 			assert.equal(JSON.parse(res.stdout).outcome, 'success');
 			const { config } = await getImageConfig(repository, '1');
 			assert.match(config.Labels?.['devcontainer.metadata'] || '', /feature-starter\/hello/);
+		});
+
+		it('should build and push a Docker Compose service with buildctl-daemonless.sh and only the Docker CLI', async () => {
+			const repository = `${prefix}-daemonless/compose`;
+			const cliFolder = path.resolve(tmp, 'node_modules', '@devcontainers', 'cli');
+			// `docker compose config` resolves the configuration without a Docker daemon.
+			const res = await shellExec(`docker run --rm --network host ${rootlessOptions} -e BUILDKITD_FLAGS=--oci-worker-no-process-sandbox -e BUILDCTL_TEST_IMAGE=${registry}/${repository}:1 -v ${cliFolder}:/cli:ro -v ${configs}:/configs:ro --entrypoint node ${image} /cli/devcontainer.js build --build-tool buildctl --buildctl-path buildctl-daemonless.sh --workspace-folder /configs/buildctl-compose-dockerfile --push`);
+			assert.equal(JSON.parse(res.stdout).outcome, 'success');
+			const { config } = await getImageConfig(repository, '1');
+			assert.equal(config.Labels?.test_compose_label, 'success');
 		});
 	});
 });
