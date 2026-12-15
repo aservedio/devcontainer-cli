@@ -144,6 +144,20 @@ The [example-usage](./example-usage) folder contains some simple shell scripts t
 - Use a dev container as your CI build environment to build an application (even if it is not deployed as a container)
 - Build a container image from a devcontainer.json file that includes [dev container features](https://containers.dev/implementors/features/#devcontainer-json-properties)
 
+## Building with buildctl
+
+`devcontainer build --build-tool buildctl` builds the image with BuildKit's [`buildctl`](https://github.com/moby/buildkit) instead of `docker buildx build`, e.g. in CI jobs without a Docker daemon. `buildctl` connects to the BuildKit daemon at `BUILDKIT_HOST`, or use `--buildctl-path buildctl-daemonless.sh` to start an ephemeral (also rootless) daemon for the build. There is no local image store, so `--push` or `--output` is required:
+
+```sh
+# BuildKit daemon at BUILDKIT_HOST (e.g. tcp://buildkitd:1234 or docker-container://buildkitd)
+devcontainer build --workspace-folder . --build-tool buildctl --push --image-name registry.example.com/my-image:latest
+
+# Daemonless, e.g. in a moby/buildkit:rootless image with Node.js added
+devcontainer build --workspace-folder . --build-tool buildctl --buildctl-path buildctl-daemonless.sh --push --image-name registry.example.com/my-image:latest
+```
+
+Registry credentials are read from the Docker configuration (`~/.docker/config.json`), as with `docker buildx`. Docker Compose configurations are not supported, and `build.options` in devcontainer.json are limited to the `docker buildx build` options with a `buildctl` equivalent (e.g. `--build-arg`, `--label`, `--add-host`, `--network`, `--secret`, `--ssh`, `--build-context`).
+
 ## Docker CLI types
 
 The npm package includes `dist/spec-shutdown/dockerCLITypes.d.ts`, TypeScript types documenting the Docker CLI commands, options and fixed option values the CLI uses and the output it reads. A tool that stands in for the Docker CLI (`--docker-path`) can import them type-only and check at compile time that it handles everything the CLI uses:

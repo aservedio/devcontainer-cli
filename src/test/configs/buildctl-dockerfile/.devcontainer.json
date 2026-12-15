@@ -1,0 +1,15 @@
+{
+	"build": {
+		"dockerfile": "Dockerfile",
+		"target": "desired-image",
+		"args": {
+			"MARKER": "from-build-args"
+		},
+		"options": [ "--label", "test_build_options=success" ]
+	},
+	"features": {
+		"ghcr.io/devcontainers/feature-starter/hello:1": {
+			"greeting": "howdy"
+		}
+	}
+}

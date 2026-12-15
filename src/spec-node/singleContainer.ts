@@ -5,6 +5,7 @@
 
 
 import { createContainerProperties, startEventSeen, ResolverResult, getTunnelInformation, getDockerfilePath, getDockerContextPath, DockerResolverParameters, isDockerFileConfig, uriToWSLFsPath, WorkspaceConfiguration, getFolderImageName, inspectDockerImage, logUMask, SubstitutedConfig, checkDockerSupportForGPU, isBuildKitImagePolicyError, isBuildxCacheToInline } from './utils';
+import { runImageBuild } from './buildctl';
 import { ContainerProperties, setupInContainer, ResolverProgress, ResolverParameters } from '../spec-common/injectHeadless';
 import { ContainerError, toErrorText } from '../spec-common/errors';
 import { ContainerDetails, listContainers, DockerCLIParameters, inspectContainers, dockerCLI, dockerPtyCLI, toPtyExecParameters, ImageDetails, toExecParameters, removeContainer, CLIVariant, userArgs } from '../spec-shutdown/dockerUtils';
@@ -246,14 +247,11 @@ async function buildAndExtendImage(buildParams: DockerResolverParameters, config
 		? commandWhen({ buildKit: buildParams.buildKitVersion }, { command: 'buildx build', options: [...buildxOptions, ...options], userArgs: buildOptions, optionsAfterUserArgs: [...featureBuildContexts, ...featureBuildArgs, ...featureSecurityOptions], context })
 		: { command: 'build', options, userArgs: buildOptions, optionsAfterUserArgs: featureBuildArgs, context };
 	try {
-		if (buildParams.isTTY) {
-			const infoParams = { ...toPtyExecParameters(buildParams), output: makeLog(output, LogLevel.Info) };
-			await dockerPtyCLI(infoParams, invocation);
-		} else {
-			const infoParams = { ...toExecParameters(buildParams), output: makeLog(output, LogLevel.Info), print: 'continuous' as 'continuous' };
-			await dockerCLI(infoParams, invocation);
-		}
+		await runImageBuild(buildParams, invocation, output);
 	} catch (err) {
+		if (err instanceof ContainerError) {
+			throw err;
+		}
 		if (isBuildKitImagePolicyError(err)) {
 			throw new ContainerError({ description: 'Could not resolve image due to policy.', originalError: err, data: { fileWithError: dockerfilePath } });
 		}

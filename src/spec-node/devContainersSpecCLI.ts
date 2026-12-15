@@ -10,6 +10,7 @@ import textTable from 'text-table';
 import * as jsonc from 'jsonc-parser';
 
 import { createDockerParams, createLog, launch, ProvisionOptions } from './devContainers';
+import { BuildTool, buildToolChoices, defaultBuildctlPath } from './buildctl';
 import { SubstitutedConfig, createContainerProperties, envListToObj, inspectDockerImage, isDockerFileConfig, SubstituteConfig, addSubstitution, findContainerAndIdLabels, getCacheFolder, runAsyncHandler, dockerArgOption } from './utils';
 import { URI } from 'vscode-uri';
 import { ContainerError } from '../spec-common/errors';
@@ -585,6 +586,8 @@ function buildOptions(y: Argv) {
 		'cache-from': { type: 'string', description: 'Additional image to use as potential layer cache' },
 		'cache-to': { type: 'string', description: 'A destination of buildx cache' },
 		'buildkit': { choices: ['auto' as 'auto', 'never' as 'never'], default: 'auto' as 'auto', description: 'Control whether BuildKit should be used' },
+		'build-tool': { choices: buildToolChoices, default: 'docker' as BuildTool, description: 'Tool to build the image with: the Docker CLI or BuildKit\'s buildctl (connects to BUILDKIT_HOST, requires --push or --output).' },
+		'buildctl-path': { type: 'string', description: `buildctl CLI path with --build-tool buildctl, e.g. buildctl-daemonless.sh. Defaults to ${defaultBuildctlPath}.` },
 		'platform': { type: 'string', description: 'Set target platforms.' },
 		'push': { type: 'boolean', default: false, description: 'Push to a container registry.' },
 		'label': { type: 'string', description: 'Provide key and value configuration that adds metadata to an image' },
@@ -641,6 +644,8 @@ async function doBuild({
 	'image-name': argImageName,
 	'cache-from': addCacheFrom,
 	'buildkit': buildkit,
+	'build-tool': buildTool,
+	'buildctl-path': buildctlPath,
 	'platform': buildxPlatform,
 	'push': buildxPush,
 	'label': buildxLabel,
@@ -698,6 +703,8 @@ async function doBuild({
 			remoteEnv: {},
 			additionalCacheFroms: addCacheFroms,
 			useBuildKit: buildkit,
+			buildTool,
+			buildctlPath,
 			buildxPlatform,
 			buildxPush,
 			additionalLabels: [],
@@ -731,6 +738,15 @@ async function doBuild({
 
 		if (buildxOutput && buildxPush) {
 			throw new ContainerError({ description: '--push true cannot be used with --output.' });
+		}
+
+		if (buildTool === 'buildctl') {
+			if (!buildxOutput && !buildxPush) {
+				throw new ContainerError({ description: '--build-tool buildctl requires --push or --output.' });
+			}
+			if ('dockerComposeFile' in config) {
+				throw new ContainerError({ description: '--build-tool buildctl is not supported with Docker Compose configurations.' });
+			}
 		}
 
 		const buildParams: DockerCLIParameters = { cliHost, dockerCLI: params.dockerCLI, dockerArgs: params.dockerArgs, dockerComposeCLI, env, output, buildPlatformInfo: params.buildPlatformInfo, targetPlatformInfo: params.targetPlatformInfo, ociAuthDiagnostics: params.common.ociAuthDiagnostics };
